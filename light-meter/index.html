@@ -1,0 +1,606 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=600, height=600, initial-scale=1">
+<title>Light Meter — Ray-Ban Display</title>
+<style>
+  /* Additive waveguide display: black = transparent. Dark base, bright ink. */
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { background: #000; height: 100%; overflow: hidden;
+    font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  #stage { position: absolute; left: 50%; top: 50%; width: 600px; height: 600px;
+    transform-origin: center center; background: #050607; color: #f2f7ff;
+    overflow: hidden; }
+  #preview { position: absolute; inset: 0; width: 600px; height: 600px;
+    object-fit: cover; opacity: 0.38; filter: grayscale(0.6) brightness(0.85); }
+  #demoCanvas { position: absolute; inset: 0; width: 600px; height: 600px; opacity: 0.38; }
+  .hidden { display: none !important; }
+  #ui { position: absolute; inset: 0; padding: 16px 24px; display: flex;
+    flex-direction: column; text-shadow: 0 2px 10px rgba(0,0,0,.9), 0 0 3px rgba(0,0,0,.9); }
+  #topbar { display: flex; justify-content: space-between; align-items: baseline; min-height: 44px; }
+  #mode { font-size: 19px; font-weight: 700; letter-spacing: .14em; color: #7ee2ff; }
+  #status { font-size: 15px; color: #c9d6e8; text-align: right; max-width: 340px; max-height: 44px; overflow: hidden; }
+  #evRow { display: flex; align-items: baseline; gap: 18px; margin-top: 6px; }
+  #evLabel { font-size: 22px; font-weight: 700; letter-spacing: .1em; color: #ffd75e; }
+  #evValue { font-size: 78px; font-weight: 800; line-height: 1; color: #ffffff; }
+  #evSub { font-size: 16px; color: #c9d6e8; line-height: 1.3; max-width: 330px; max-height: 84px; overflow: hidden; }
+  #pairRow { margin-top: 10px; background: rgba(8,14,22,.72); border: 2px solid #2b4a66;
+    border-radius: 16px; padding: 8px 16px; display: flex; justify-content: space-between;
+    align-items: center; }
+  #pairMain { font-size: 42px; font-weight: 800; color: #8dff9a; white-space: nowrap; }
+  #pairSide { font-size: 18px; color: #c9d6e8; text-align: right; line-height: 1.4; }
+  #isoRow { display: flex; gap: 10px; margin-top: 12px; align-items: center; }
+  .chip { font-size: 17px; font-weight: 700; padding: 6px 10px; white-space: nowrap; border-radius: 999px;
+    border: 2px solid #3a5a78; color: #c9d6e8; background: rgba(8,14,22,.6); cursor: pointer; }
+  .chip.sel { background: rgba(255,215,94,.18); color: #ffd75e; border-color: #ffd75e; box-shadow: 0 0 0 2px #ffd75e inset; }
+  #modeChip { margin-left: auto; }
+  #meterGrid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; margin-top: 12px; }
+  .cell { background: rgba(8,14,22,.72); border: 1.5px solid #24405c; border-radius: 12px;
+    padding: 9px 12px; }
+  .cell .k { font-size: 14px; letter-spacing: .12em; color: #7ee2ff; font-weight: 700; }
+  .cell .v { font-size: 26px; font-weight: 800; color: #fff; }
+  .cell .s { font-size: 14px; color: #c9d6e8; }
+  #histWrap { margin-top: 12px; background: rgba(8,14,22,.72); border: 1.5px solid #24405c;
+    border-radius: 12px; padding: 8px 12px 4px; }
+  #hist { width: 520px; height: 42px; display: block; }
+  #clipRow { display: flex; justify-content: space-between; font-size: 16px; padding: 2px 2px 6px; }
+  .warn { color: #ff9d5c; font-weight: 800; }
+  .ok { color: #8dff9a; }
+  #spotBox { position: absolute; left: 50%; top: 50%; width: 92px; height: 92px;
+    transform: translate(-50%,-50%); border: 3px solid rgba(255,215,94,.9);
+    border-radius: 50%; pointer-events: none; }
+  #spotBox::after { content: ""; position: absolute; left: 50%; top: 50%; width: 8px; height: 8px;
+    background: #ffd75e; border-radius: 50%; transform: translate(-50%,-50%); }
+  #help { margin-top: auto; font-size: 15px; color: #c9d6e8; line-height: 1.35;
+    background: rgba(5,8,12,.66); border-radius: 10px; padding: 8px 12px; }
+  #help b { color: #fff; }
+  button.chip { font-family: inherit; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <video id="preview" class="hidden" autoplay playsinline muted></video>
+  <canvas id="demoCanvas" width="600" height="600"></canvas>
+  <div id="spotBox"></div>
+  <div id="ui">
+    <div id="topbar">
+      <div id="mode">LIGHT METER · DEMO</div>
+      <div id="status">Synthetic scene. Press Enter to meter.</div>
+    </div>
+    <div id="evRow">
+      <div>
+        <div id="evLabel">EV 100</div>
+        <div id="evValue">--.-</div>
+      </div>
+      <div id="evSub">No absolute reading yet.<br>Enter = meter · drop a JPEG to test EXIF.</div>
+    </div>
+    <div id="pairRow">
+      <div id="pairMain">f/8 · 1/250</div>
+      <div id="pairSide">←/→ walk pairs<br>↑/↓ film ISO</div>
+    </div>
+    <div id="isoRow"></div>
+    <div id="meterGrid">
+      <div class="cell"><div class="k">SPOT (CENTER)</div><div class="v" id="spotV">--</div><div class="s" id="spotS">stops vs avg</div></div>
+      <div class="cell"><div class="k">FRAME AVERAGE</div><div class="v" id="avgV">--</div><div class="s" id="avgS">zone V = 18%</div></div>
+      <div class="cell"><div class="k">DYNAMIC RANGE</div><div class="v" id="drV">--</div><div class="s" id="drS">p2–p98, stops</div></div>
+    </div>
+    <div id="histWrap">
+      <canvas id="hist" width="520" height="42"></canvas>
+      <div id="clipRow"><span id="clipLo" class="ok">▼ channel clip ok</span><span id="clipHi" class="ok">channel clip ok ▲</span></div>
+    </div>
+    <div id="help"><b>Enter/pinch</b> meter · <b>←→</b> pair (→ smaller aperture) · <b>↑↓</b> ISO ·
+      <b>↑ past 800</b> calibration · <b>↓ past 100</b> camera/demo · <b>F</b> JPEG · drop photo to meter</div>
+  </div>
+  <input type="file" id="fileInput" accept="image/jpeg,.jpg,.jpeg" class="hidden">
+</div>
+
+<script>
+"use strict";
+/*CORE_START*/
+/* ---------- Pure core: EV math, exposure pairs, EXIF parsing ----------
+   Tested headlessly by test.mjs, which extracts this block verbatim. */
+
+/* EV100 from a camera exposure.
+   A camera set to aperture N, shutter t (seconds), ISO S exposes for
+   scene luminance corresponding to EV_S = log2(N^2 / t) at that ISO.
+   Normalised to ISO 100:  EV100 = log2(N^2 / t) - log2(S / 100).
+   Check: 1/909s, f/2.2, ISO 54 (real Ray-Ban Meta sample EXIF)
+   -> log2(4.84*909) - log2(0.54) = 12.10 + 0.89 = 12.99 ~ EV 13. */
+function ev100FromExposure(fNumber, exposureTime, iso) {
+  if (!(fNumber > 0) || !(exposureTime > 0) || !(iso > 0)) return null;
+  return Math.log2((fNumber * fNumber) / exposureTime) - Math.log2(iso / 100);
+}
+
+/* Average-luminance correction. Auto-exposure aims the frame average at
+   middle gray (18% linear). If the captured average sits above/below
+   that, the scene was brighter/darker than the exposure alone implies:
+   EV_scene = EV_exposure + log2(avgLinear / 0.18).
+   Capped at +/-2 stops: beyond that, tone mapping/clipping make the
+   pixel average untrustworthy as a luminance measure. */
+function luminanceCorrectionStops(avgLinear) {
+  if (!(avgLinear > 0)) return 0;
+  const stops = Math.log2(avgLinear / 0.18);
+  return Math.max(-2, Math.min(2, stops));
+}
+
+const APERTURES = [1.4, 2, 2.8, 4, 5.6, 8, 11, 16];
+const SHUTTERS = [1, 2, 4, 8, 15, 30, 60, 125, 250, 500, 1000, 2000, 4000, 8000]; // denominators
+const SHUTTER_SECONDS = [1, 0.5, 0.25, 0.125, 1/15, 1/30, 1/60, 1/125, 1/250, 1/500, 1/1000, 1/2000, 1/4000, 1/8000];
+
+/* Exposure pairs for a film ISO given scene EV100.
+   EV at film ISO S: EV_S = EV100 + log2(S/100);  t = N^2 / 2^EV_S. */
+function exposurePairs(ev100, filmIso) {
+  if (!isFinite(ev100) || !(filmIso > 0)) return [];
+  const evS = ev100 + Math.log2(filmIso / 100);
+  return APERTURES.map(function (n) {
+    const t = (n * n) / Math.pow(2, evS);
+    return { aperture: n, seconds: t, outOfRange: t < 1/8000 || t > 30,
+      label: "f/" + n + " · " + shutterLabel(t) + (t < 1/8000 || t > 30 ? " !" : "") };
+  });
+}
+function shutterLabel(t) {
+  if (!(t > 0) || !isFinite(t)) return "--";
+  if (t > 0.25) return (Math.round(t * 10) / 10) + "s"; // decimal below 1/4s: reciprocal rounding is too coarse
+  /* snap to nearest standard shutter within 1/6 stop, else exact reciprocal */
+  let best = null, bestErr = Infinity;
+  for (let i = 0; i < SHUTTER_SECONDS.length; i++) {
+    const err = Math.abs(Math.log2(t / SHUTTER_SECONDS[i]));
+    if (err < bestErr) { bestErr = err; best = SHUTTERS[i]; }
+  }
+  if (bestErr <= 1 / 6) return "1/" + best;
+  return "1/" + Math.round(1 / t);
+}
+
+/* Zone placement: stops of a luminance relative to middle gray (Zone V). */
+function zoneStops(linearLum) {
+  if (!(linearLum > 0)) return null;
+  return Math.log2(linearLum / 0.18);
+}
+function zoneName(stops) {
+  if (stops === null || !isFinite(stops)) return "--";
+  const z = Math.round(5 + stops);
+  const roman = ["0","I","II","III","IV","V","VI","VII","VIII","IX","X"];
+  if (z < 0) return "below 0";
+  if (z > 10) return "above X";
+  return "Zone " + roman[z];
+}
+function srgbToLinear(c) { // c in 0..1
+  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+
+/* Minimal JPEG EXIF parser: ExposureTime (0x829A), FNumber (0x829D),
+   ISOSpeedRatings (0x8827). Returns {exposureTime, fNumber, iso} with
+   nulls for missing tags, or null if no EXIF segment at all. */
+function parseExif(arrayBuffer) {
+  try { return parseExifInner(arrayBuffer); } catch (e) { return null; }
+}
+function parseExifInner(arrayBuffer) {
+  const v = new DataView(arrayBuffer);
+  if (v.byteLength < 4 || v.getUint16(0) !== 0xFFD8) return null; // not JPEG
+  let off = 2;
+  while (off + 4 <= v.byteLength) {
+    const marker = v.getUint16(off);
+    if ((marker & 0xFF00) !== 0xFF00) return null;
+    const len = v.getUint16(off + 2);
+    if (len < 2 || off + 2 + len > v.byteLength) return null;
+    if (marker === 0xFFE1 && len >= 8 &&
+        v.getUint32(off + 4) === 0x45786966 && v.getUint16(off + 8) === 0) { // "Exif\0\0"
+      return parseTiff(v, off + 10, off + 2 + len);
+    }
+    if (marker === 0xFFDA) break; // start of scan
+    off += 2 + len;
+  }
+  return null;
+}
+function parseTiff(v, tiff, segEnd) {
+  if (tiff + 8 > segEnd) return null;
+  const bo = v.getUint16(tiff);
+  if (bo !== 0x4949 && bo !== 0x4D4D) return null;
+  const little = bo === 0x4949; // "II" vs "MM"
+  const u16 = function (o) { return v.getUint16(o, little); };
+  const u32 = function (o) { return v.getUint32(o, little); };
+  if (u16(tiff + 2) !== 42) return null;
+  const out = { exposureTime: null, fNumber: null, iso: null };
+  const typeSize = { 1:1, 2:1, 3:2, 4:4, 5:8, 7:1, 9:4, 10:8 };
+  function readValue(entryOff, type, count) {
+    if (!typeSize[type] || !(count > 0) || count > 10000) return null;
+    const size = typeSize[type] * count;
+    const valOff = size <= 4 ? entryOff + 8 : tiff + u32(entryOff + 8);
+    if (valOff < tiff || valOff + Math.min(size, 8) > segEnd) return null;
+    if (type === 5 || type === 10) { // rational / srational
+      const num = type === 5 ? u32(valOff) : v.getInt32(valOff, little);
+      const den = type === 5 ? u32(valOff + 4) : v.getInt32(valOff + 4, little);
+      return den === 0 ? null : num / den;
+    }
+    if (type === 3) return u16(valOff);
+    if (type === 4) return u32(valOff);
+    if (type === 9) return v.getInt32(valOff, little);
+    if (type === 1 || type === 7) return v.getUint8(valOff);
+    return null;
+  }
+  function scanIfd(ifdOff, depth) {
+    if (depth > 3 || ifdOff < tiff || ifdOff + 2 > segEnd) return;
+    const count = u16(ifdOff);
+    for (let i = 0; i < count; i++) {
+      const e = ifdOff + 2 + i * 12;
+      if (e + 12 > segEnd) return;
+      const tag = u16(e), type = u16(e + 2), n = u32(e + 4);
+      if (tag === 0x829A && (type === 5 || type === 10)) out.exposureTime = readValue(e, type, n);
+      else if (tag === 0x829D && (type === 5 || type === 10)) out.fNumber = readValue(e, type, n);
+      else if ((tag === 0x8827 || tag === 0x8833) && (type === 3 || type === 4)) {
+        const val = readValue(e, type, n);
+        if (tag === 0x8827 || out.iso === null) out.iso = val;
+      }
+      else if (tag === 0x8769) scanIfd(tiff + u32(e + 8), depth + 1); // ExifIFD
+    }
+  }
+  const ifd0 = tiff + u32(tiff + 4);
+  if (ifd0 < tiff || ifd0 + 2 > segEnd) return null;
+  scanIfd(ifd0, 0);
+  return out;
+}
+/*CORE_END*/
+
+/* ---------------- UI / app logic ---------------- */
+const $ = function (id) { return document.getElementById(id); };
+const FILM_ISOS = [100, 160, 400, 800];
+const store = {
+  get: function (k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+  set: function (k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
+};
+const state = {
+  mode: "demo",            // "demo" | "camera" | "photo" (frozen dropped image)
+  ev100: null,             // absolute EV100 (calibration applied at display)
+  evStale: false,          // true when shown EV is from an earlier reading
+  evSource: "",
+  isoIdx: 2,               // 400 default (Portra)
+  pairIdx: 5,              // f/8 default
+  cal: Math.max(-3, Math.min(3, parseFloat(store.get("lm-cal") || "0") || 0)),
+  calMode: false,
+  stats: null,
+  stream: null, track: null, busy: false, armed: null, prevIsoIdx: 2,
+};
+const DEMO_EXIF = { exposureTime: 1/250, fNumber: 2.2, iso: 100 };
+
+function fitStage() {
+  const s = Math.min(window.innerWidth / 600, window.innerHeight / 600);
+  $("stage").style.transform = "translate(-50%,-50%) scale(" + s + ")";
+}
+window.addEventListener("resize", fitStage); fitStage();
+
+function fmtStops(x) {
+  if (x === null || !isFinite(x)) return "--";
+  return (x >= 0 ? "+" : "") + x.toFixed(1);
+}
+function fmtCal(x) { // exact thirds: +0, +1/3, +2/3, +1 ...
+  const thirds = Math.round(x * 3), sign = thirds < 0 ? "-" : "+";
+  const whole = Math.floor(Math.abs(thirds) / 3), rem = Math.abs(thirds) % 3;
+  return sign + (whole || !rem ? whole : "") + (rem ? (whole ? " " : "") + rem + "/3" : "");
+}
+function currentEv() { return state.ev100 === null ? null : state.ev100 + state.cal; }
+
+function render() {
+  const ev = currentEv();
+  $("evValue").textContent = ev === null ? "--.-" : ev.toFixed(1);
+  $("evSub").textContent = state.calMode
+    ? "CALIBRATING " + fmtCal(state.cal) + " stops — ←→ adjust · Enter done+meter · ↓ exit"
+    : state.armed === "cal" ? "↑ again to calibrate (any other key cancels)"
+    : state.armed === "toggle" ? "↓ again to switch camera/demo (any other key cancels)"
+    : state.ev100 === null
+    ? "No absolute reading yet. Enter = meter · drop a JPEG to test EXIF."
+    : (state.evStale ? "STALE (earlier reading) · " : "") + state.evSource +
+      " · calibration " + fmtCal(state.cal) + " stops (global)";
+  const pairs = ev === null ? [] : exposurePairs(ev, FILM_ISOS[state.isoIdx]);
+  const p = pairs[state.pairIdx];
+  $("pairMain").textContent = p ? p.label : "f/-- · --";
+  $("pairSide").innerHTML = "ISO " + FILM_ISOS[state.isoIdx] + " film<br>←/→ walk pairs · ↑/↓ ISO";
+  /* ISO / mode / calibration chips: built once, updated in place */
+  if (!render.chips) {
+    const row = $("isoRow"); render.chips = [];
+    FILM_ISOS.forEach(function (iso, i) {
+      const b = document.createElement("button");
+      b.className = "chip"; b.textContent = iso; b.title = "Film ISO " + iso;
+      b.onclick = function () { state.isoIdx = i; render(); };
+      row.appendChild(b); render.chips.push(b);
+    });
+    const modeChip = document.createElement("button");
+    modeChip.className = "chip"; modeChip.id = "modeChip";
+    modeChip.onclick = function () { toggleMode(false); };
+    row.appendChild(modeChip); render.modeChip = modeChip;
+    const cal = document.createElement("button");
+    cal.className = "chip"; cal.id = "calChip";
+    cal.onclick = function () { state.calMode = !state.calMode; render(); };
+    row.appendChild(cal); render.calChip = cal;
+  }
+  render.chips.forEach(function (b, i) { b.classList.toggle("sel", i === state.isoIdx); });
+  render.modeChip.textContent = state.mode === "camera" ? "CAM" : state.mode === "photo" ? "PHOTO" : "DEMO";
+  render.modeChip.classList.toggle("sel", state.mode === "camera");
+  render.calChip.textContent = "CAL " + fmtCal(state.cal);
+  render.calChip.classList.toggle("sel", state.calMode);
+  /* relative metering cells */
+  const st = state.stats;
+  if (st) {
+    const spotStops = (st.spot > 0 && st.avg > 0) ? Math.log2(st.spot / st.avg) : null;
+    $("spotV").textContent = fmtStops(spotStops);
+    $("spotS").textContent = "stops vs avg · spot " + zoneName(zoneStops(st.spot));
+    $("avgV").textContent = fmtStops(zoneStops(st.avg));
+    $("avgS").textContent = "stops vs 18% · " + zoneName(zoneStops(st.avg));
+    $("drV").textContent = st.dr >= 12 ? ">12" : st.dr.toFixed(1);
+    $("drS").textContent = "stops p2–p98";
+    const lo = $("clipLo"), hi = $("clipHi");
+    lo.textContent = "▼ chan. clip " + st.clipLo.toFixed(1) + "%";
+    hi.textContent = "chan. clip " + st.clipHi.toFixed(1) + "% ▲";
+    lo.className = st.clipLo > 2 ? "warn" : "ok";
+    hi.className = st.clipHi > 2 ? "warn" : "ok";
+    drawHist(st.hist);
+  }
+  $("mode").textContent = "LIGHT METER · " + state.mode.toUpperCase();
+}
+function drawHist(hist) {
+  const c = $("hist"), ctx = c.getContext("2d");
+  ctx.clearRect(0, 0, c.width, c.height);
+  const max = Math.max.apply(null, hist.concat([1]));
+  const bw = c.width / hist.length;
+  ctx.fillStyle = "#7ee2ff";
+  for (let i = 0; i < hist.length; i++) {
+    const h = Math.sqrt(hist[i] / max) * (c.height - 4);
+    ctx.fillRect(i * bw + 1, c.height - h, bw - 2, h);
+  }
+  ctx.fillStyle = "#ffd75e"; /* middle-gray marker at sRGB ~118/255 */
+  ctx.fillRect((118 / 255) * c.width - 1, 0, 2, c.height);
+}
+
+/* Frame analysis: downscale to 96x128, linear luminance stats. */
+const analysis = document.createElement("canvas");
+analysis.width = 96; analysis.height = 96;
+const LIN_LUT = new Float32Array(256);
+for (let i = 0; i < 256; i++) LIN_LUT[i] = srgbToLinear(i / 255);
+function analyze(source, sw, sh) {
+  const ctx = analysis.getContext("2d", { willReadFrequently: true });
+  /* Analyse the same centre crop the preview shows (object-fit: cover
+     into a square), so metered area == seen area. */
+  const side = Math.min(sw, sh), sx = (sw - side) / 2, sy = (sh - side) / 2;
+  ctx.drawImage(source, sx, sy, side, side, 0, 0, 96, 96);
+  const d = ctx.getImageData(0, 0, 96, 96).data;
+  const hist = new Array(32).fill(0);
+  const lums = [];
+  let sum = 0, clipLo = 0, clipHi = 0, spotSum = 0, spotN = 0;
+  for (let y = 0; y < 96; y++) for (let x = 0; x < 96; x++) {
+    const i = (y * 96 + x) * 4;
+    /* Linearize per channel FIRST, then weight (Rec.709). Weighting
+       gamma-encoded values then linearizing understates saturated
+       colours by stops. Histogram stays on gamma luma (display scale). */
+    const lin = 0.2126 * LIN_LUT[d[i]] + 0.7152 * LIN_LUT[d[i+1]] + 0.0722 * LIN_LUT[d[i+2]];
+    const srgb = 0.2126 * (d[i]/255) + 0.7152 * (d[i+1]/255) + 0.0722 * (d[i+2]/255);
+    lums.push(lin); sum += lin;
+    hist[Math.min(31, Math.floor(srgb * 32))]++;
+    if (d[i] <= 1 || d[i+1] <= 1 || d[i+2] <= 1) clipLo++;
+    if (d[i] >= 254 || d[i+1] >= 254 || d[i+2] >= 254) clipHi++;
+    if (x >= 38 && x < 58 && y >= 38 && y < 58) { spotSum += lin; spotN++; }
+  }
+  const n = lums.length;
+  const sorted = lums.slice().sort(function (a, b) { return a - b; });
+  const p2 = sorted[Math.floor(0.02 * n)], p98 = sorted[Math.floor(0.98 * n)];
+  return {
+    avg: sum / n, spot: spotSum / Math.max(spotN, 1), hist: hist,
+    clipLo: 100 * clipLo / n, clipHi: 100 * clipHi / n,
+    dr: Math.log2(Math.max(p98, 1e-6) / Math.max(p2, 1e-6)),
+  };
+}
+
+/* Demo scene: synthetic gradient "landscape" that slowly breathes. */
+function drawDemo(t) {
+  const c = $("demoCanvas"), ctx = c.getContext("2d");
+  const bright = 0.92; // fixed: demo EV must be a deterministic sanity check
+  const sky = ctx.createLinearGradient(0, 0, 0, 600);
+  sky.addColorStop(0, "rgb(" + Math.round(150*bright) + "," + Math.round(185*bright) + "," + Math.round(225*bright) + ")");
+  sky.addColorStop(0.55, "rgb(" + Math.round(210*bright) + "," + Math.round(205*bright) + "," + Math.round(180*bright) + ")");
+  sky.addColorStop(0.56, "rgb(" + Math.round(70*bright) + "," + Math.round(95*bright) + "," + Math.round(60*bright) + ")");
+  sky.addColorStop(1, "rgb(" + Math.round(35*bright) + "," + Math.round(45*bright) + "," + Math.round(30*bright) + ")");
+  ctx.fillStyle = sky; ctx.fillRect(0, 0, 600, 600);
+  ctx.fillStyle = "rgba(255,246,200," + (0.9 * bright) + ")";
+  ctx.beginPath(); ctx.arc(440, 130, 52, 0, Math.PI * 2); ctx.fill();      // sun: highlight clip
+  ctx.fillStyle = "rgba(18,20,16,0.95)";
+  ctx.fillRect(60, 330, 150, 270);                                          // shadow block
+  ctx.fillStyle = "rgb(118,118,118)";                                       // 18% gray card
+  ctx.fillRect(255, 255, 90, 90);
+}
+
+let lastAnalysis = 0;
+function loop(t) {
+  requestAnimationFrame(loop);
+  if (t - lastAnalysis < 150) return; // ~6-7 analyses/sec is plenty
+  lastAnalysis = t;
+  if (state.mode === "photo") {
+    return; // frozen dropped photo: stats/EV stay paired until dismissed
+  } else if (state.mode === "demo") {
+    drawDemo(t);
+    state.stats = analyze($("demoCanvas"), 600, 600);
+  } else {
+    const v = $("preview");
+    if (v.readyState >= 2 && v.videoWidth) state.stats = analyze(v, v.videoWidth, v.videoHeight);
+  }
+  render();
+}
+requestAnimationFrame(loop);
+
+function setStatus(msg) { $("status").textContent = msg; }
+
+function applyExif(exif, avgLinear, sourceLabel) {
+  const base = exif ? ev100FromExposure(exif.fNumber, exif.exposureTime, exif.iso) : null;
+  if (base === null) {
+    setStatus("No usable EXIF exposure data — relative metering only.");
+    state.evStale = state.ev100 !== null;
+    state.evSource = "EXIF missing/invalid in " + sourceLabel + ".";
+    render(); return false;
+  }
+  const corr = avgLinear ? luminanceCorrectionStops(avgLinear) : 0;
+  state.ev100 = base + corr; state.evStale = false;
+  state.evSource = sourceLabel + ": " + (exif.exposureTime < 1 ? "1/" + Math.round(1/exif.exposureTime) : shutterLabel(exif.exposureTime)) +
+    " f/" + exif.fNumber + " ISO " + exif.iso +
+    " → EV " + base.toFixed(1) + (corr ? " " + fmtStops(corr) + " lum." : "");
+  setStatus("Metered from " + sourceLabel + ".");
+  render(); return true;
+}
+
+async function meter() {
+  if (state.busy) return;
+  if (state.calMode) { state.calMode = false; render(); return; }
+  if (state.mode === "photo") {
+    setStatus("Photo frozen — ↓ past ISO 100 to leave.");
+    return;
+  }
+  if (state.mode === "demo") {
+    applyExif(DEMO_EXIF, state.stats ? state.stats.avg : null, "demo scene (synthetic EXIF)");
+    return;
+  }
+  /* Camera: try a real still via ImageCapture (may carry EXIF), else
+     freeze-frame relative reading and say so plainly. */
+  if (state.track && window.ImageCapture) {
+    state.busy = true;
+    try {
+      setStatus("Capturing still…");
+      const blob = await new ImageCapture(state.track).takePhoto();
+      const buf = await blob.arrayBuffer();
+      const bmp = await createImageBitmap(blob);
+      const st = analyze(bmp, bmp.width, bmp.height);
+      state.stats = st;
+      if (applyExif(parseExif(buf), st.avg, "captured still")) { state.busy = false; return; }
+    } catch (e) { /* fall through */ }
+    state.busy = false;
+  }
+  setStatus("Relative only — no EXIF from video.");
+  state.evStale = state.ev100 !== null;
+  state.evSource = "Relative only (live video has no exposure metadata).";
+  render();
+}
+
+async function handleFile(file) {
+  if (!file || state.busy) return;
+  state.busy = true;
+  let exif = null, avg = null;
+  try { exif = parseExif(await file.arrayBuffer()); } catch (e) { exif = null; }
+  try {
+    const bmp = await createImageBitmap(file);
+    const st = analyze(bmp, bmp.width, bmp.height);
+    state.stats = st; avg = st.avg;
+    /* Freeze the photo (centre-cropped square, as analysed) behind the
+       readouts until dismissed — stats and EV stay paired. */
+    if (state.stream) { state.stream.getTracks().forEach(function (t) { t.stop(); }); state.stream = null; state.track = null; }
+    $("preview").classList.add("hidden"); $("demoCanvas").classList.remove("hidden");
+    const dc = $("demoCanvas").getContext("2d");
+    const side = Math.min(bmp.width, bmp.height);
+    dc.drawImage(bmp, (bmp.width-side)/2, (bmp.height-side)/2, side, side, 0, 0, 600, 600);
+    state.mode = "photo";
+  } catch (e) { /* EXIF may still parse */ }
+  const name = (file.name || "photo").slice(0, 28);
+  const applied = applyExif(exif, avg, name);
+  if (applied && avg === null && state.mode !== "photo") {
+    state.evStale = true; // EV not paired with the live stats under it
+    render();
+  }
+  state.busy = false;
+}
+
+async function toggleMode(forceDemo) {
+  if (state.busy) return;
+  if (state.mode !== "demo" || forceDemo) {
+    if (state.stream) state.stream.getTracks().forEach(function (t) { t.stop(); });
+    state.stream = null; state.track = null; state.mode = "demo";
+    if (state.ev100 !== null) state.evStale = true;
+    $("preview").classList.add("hidden"); $("demoCanvas").classList.remove("hidden");
+    setStatus("Demo scene. ↓ past ISO 100 = camera.");
+    render(); return;
+  }
+  state.busy = true;
+  try {
+    setStatus("Requesting camera…");
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: "environment", width: { ideal: 720 }, height: { ideal: 1280 }, frameRate: { ideal: 15 } },
+      audio: false,
+    });
+    state.stream = stream; state.track = stream.getVideoTracks()[0];
+    state.track.onended = function () {
+      state.stream = null; state.track = null; state.mode = "demo";
+      $("preview").classList.add("hidden"); $("demoCanvas").classList.remove("hidden");
+      setStatus("Camera stream ended — back to demo.");
+      render();
+    };
+    const v = $("preview"); v.srcObject = stream;
+    v.classList.remove("hidden"); $("demoCanvas").classList.add("hidden");
+    state.mode = "camera";
+    if (state.ev100 !== null) state.evStale = true;
+    setStatus("Camera live. Enter = meter (still capture).");
+  } catch (e) {
+    setStatus("Camera unavailable (" + (e.name || e) + ") — demo mode.");
+    state.mode = "demo";
+  }
+  state.busy = false;
+  render();
+}
+
+document.addEventListener("keydown", function (e) {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const k = e.key;
+  if (state.calMode) {
+    if (k === "ArrowLeft" || k === "ArrowRight") {
+      state.cal = Math.round((state.cal + (k === "ArrowRight" ? 1/3 : -1/3)) * 3) / 3;
+      state.cal = Math.max(-3, Math.min(3, state.cal));
+      store.set("lm-cal", String(state.cal));
+      render(); e.preventDefault(); return;
+    }
+    if (k === "ArrowDown" || k === "Escape" || k.toLowerCase() === "c") {
+      state.calMode = false; state.isoIdx = state.prevIsoIdx; render(); e.preventDefault(); return;
+    }
+    if (k === "Enter") {
+      state.calMode = false; state.isoIdx = state.prevIsoIdx; render(); meter(); e.preventDefault(); return;
+    }
+    return;
+  }
+  /* Boundary gestures are armed, not instant: one overshoot swipe at
+     ISO 800/100 only prompts; a second confirms. Any other key cancels.
+     Key repeat never arms or confirms. */
+  if (k === "ArrowUp" && state.isoIdx >= FILM_ISOS.length - 1) {
+    if (!e.repeat && state.armed === "cal") { state.armed = null; state.calMode = true; }
+    else if (!e.repeat) state.armed = "cal";
+    render(); e.preventDefault(); return;
+  }
+  if (k === "ArrowDown" && state.isoIdx <= 0) {
+    if (!e.repeat && state.armed === "toggle") {
+      state.armed = null; state.isoIdx = state.prevIsoIdx; toggleMode(false);
+    } else if (!e.repeat) state.armed = "toggle";
+    render(); e.preventDefault(); return;
+  }
+  state.armed = null;
+  if (k === "Enter") { if (!e.repeat) meter(); e.preventDefault(); }
+  else if (k === "ArrowLeft") { state.pairIdx = Math.max(0, state.pairIdx - 1); render(); e.preventDefault(); }
+  else if (k === "ArrowRight") { state.pairIdx = Math.min(APERTURES.length - 1, state.pairIdx + 1); render(); e.preventDefault(); }
+  else if (k === "ArrowUp") {
+    if (state.isoIdx + 1 < FILM_ISOS.length - 1) state.prevIsoIdx = state.isoIdx + 1;
+    state.isoIdx = Math.min(FILM_ISOS.length - 1, state.isoIdx + 1);
+    render(); e.preventDefault();
+  }
+  else if (k === "ArrowDown") {
+    if (state.isoIdx - 1 > 0) state.prevIsoIdx = state.isoIdx - 1;
+    state.isoIdx = Math.max(0, state.isoIdx - 1);
+    render(); e.preventDefault();
+  }
+  else if (k.toLowerCase() === "c") { state.calMode = true; render(); }
+  else if (k.toLowerCase() === "d") { if (!e.repeat) toggleMode(false); }
+  else if (k.toLowerCase() === "f") { $("fileInput").click(); }
+});
+$("stage").addEventListener("click", function (e) {
+  if (e.target.closest(".chip")) return;
+  meter();
+});
+$("fileInput").addEventListener("change", function (e) { handleFile(e.target.files[0]); e.target.value = ""; });
+window.addEventListener("dragover", function (e) { e.preventDefault(); });
+window.addEventListener("drop", function (e) {
+  e.preventDefault();
+  if (e.dataTransfer.files.length) handleFile(e.dataTransfer.files[0]);
+});
+render();
+</script>
+</body>
+</html>

@@ -1,0 +1,469 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=600, height=600, initial-scale=1, user-scalable=no">
+<title>Guitar Tuner — Ray-Ban Display</title>
+<style>
+  /* Additive waveguide display: black = transparent. Bright ink on near-black. */
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html,body { width:600px; height:600px; overflow:hidden; background:#000; }
+  body {
+    font-family: -apple-system, "Helvetica Neue", Arial, sans-serif;
+    color:#f2f5f7; position:relative;
+  }
+  #app { width:600px; height:600px; padding:18px 36px; display:flex; flex-direction:column; }
+  #topbar { display:flex; justify-content:space-between; align-items:baseline; line-height:1.1; }
+  #mode { font-size:24px; font-weight:600; letter-spacing:2px; color:#9fd8ff; text-transform:uppercase; }
+  #tuningName { font-size:24px; color:#c8d2d9; letter-spacing:1px; }
+  #noteWrap { text-align:center; margin-top:6px; }
+  #note { font-size:106px; font-weight:700; line-height:1; color:#ffffff; }
+  #note.inTune { color:#4dff88; }
+  #note.sharp, #note.flat { color:#ffd24d; }
+  #freq { font-size:30px; color:#c8d2d9; margin-top:2px; line-height:1.1; font-variant-numeric:tabular-nums; }
+  #cents { font-size:38px; font-weight:600; line-height:1.1; font-variant-numeric:tabular-nums; }
+  /* Needle bar: -50..+50 cents */
+  #barWrap { margin-top:14px; position:relative; height:64px; }
+  #barTrack { position:absolute; left:0; right:0; top:28px; height:8px; background:#2a343b; border-radius:4px; }
+  #barCenter { position:absolute; left:50%; top:8px; width:4px; height:48px; margin-left:-2px; background:#4dff88; border-radius:2px; }
+  .tick { position:absolute; top:20px; width:2px; height:24px; background:#54626c; }
+  #needle {
+    position:absolute; top:0; width:10px; height:64px; margin-left:-5px;
+    background:#ffd24d; border-radius:5px; left:50%;
+    transition:left 60ms linear, background 120ms;
+  }
+  #needle.inTune { background:#4dff88; }
+  #barLabels { display:flex; justify-content:space-between; font-size:22px; line-height:1.1; color:#8fa0ab; margin-top:2px; }
+  /* String targets */
+  #strings { display:flex; justify-content:space-between; margin-top:16px; }
+  .string {
+    width:76px; height:72px; border:3px solid #2a343b; border-radius:14px;
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    color:#8fa0ab;
+  }
+  .string .sname { font-size:34px; font-weight:700; }
+  .string .snum { font-size:20px; }
+  .string.done { border-color:#4dff88; color:#4dff88; }
+  .string.target { border-color:#9fd8ff; color:#ffffff; }
+  #hint { margin-top:auto; text-align:center; font-size:20px; color:#8fa0ab; line-height:1.45; }
+  #status { text-align:center; font-size:22px; line-height:1.1; color:#ffd24d; min-height:24px; margin-top:6px; }
+  button {
+    font:inherit; font-size:26px; font-weight:600; color:#000; background:#9fd8ff;
+    border:none; border-radius:14px; padding:12px 30px; cursor:pointer;
+  }
+  #startWrap { text-align:center; margin-top:14px; }
+  .hidden { display:none !important; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="topbar">
+    <div id="mode">Chromatic</div>
+    <div id="tuningName">Standard EADGBE</div>
+  </div>
+
+  <div id="noteWrap">
+    <div id="note">–</div>
+    <div id="freq">play a string</div>
+    <div id="cents">&nbsp;</div>
+  </div>
+
+  <div id="barWrap">
+    <div id="barTrack"></div>
+    <div class="tick" style="left:10%"></div>
+    <div class="tick" style="left:30%"></div>
+    <div class="tick" style="left:70%"></div>
+    <div class="tick" style="left:90%"></div>
+    <div id="barCenter"></div>
+    <div id="needle"></div>
+  </div>
+  <div id="barLabels"><span>♭ 50</span><span>25</span><span>0</span><span>25</span><span>50 ♯</span></div>
+
+  <div id="strings"></div>
+
+  <div id="status"></div>
+  <div id="startWrap"><button id="startBtn">Start microphone</button></div>
+  <div id="hint">Pinch: start/stop &nbsp;·&nbsp; ←/→: string &nbsp;·&nbsp; ↑/↓: tuning<br>
+  Browser test: press D for demo tones</div>
+</div>
+
+<script>
+"use strict";
+/* ============================================================
+   Guitar Tuner for Meta Ray-Ban Display (Web App prototype)
+   - 600x600 additive display, D-pad input (Arrows + Enter)
+   - Mic via getUserMedia (glasses sw v131+, verified dev acct)
+   - Pitch: YIN-style autocorrelation, parabolic interpolation
+   - Demo mode (D key) synthesizes plucked-string tones so the
+     UI is testable in any browser without mic permission.
+   ============================================================ */
+
+const NOTE_NAMES = ["C","C♯","D","D♯","E","F","F♯","G","G♯","A","A♯","B"];
+const A4 = 440;
+
+const TUNINGS = [
+  { name: "Standard EADGBE", strings: [40,45,50,55,59,64] },        // E2 A2 D3 G3 B3 E4 (MIDI)
+  { name: "Drop D DADGBE",   strings: [38,45,50,55,59,64] },
+  { name: "Half-step down",  strings: [39,44,49,54,58,63] },
+  { name: "Open G DGDGBD",   strings: [38,43,50,55,59,62] },
+  { name: "DADGAD",          strings: [38,45,50,55,57,62] },
+];
+
+function midiToFreq(m) { return A4 * Math.pow(2, (m - 69) / 12); }
+function freqToMidi(f) { return 69 + 12 * Math.log2(f / A4); }
+function centsBetween(f, ref) { return 1200 * Math.log2(f / ref); }
+
+/* ---------- Pitch detection (YIN-lite) ----------
+   Difference function + cumulative mean normalized difference,
+   absolute threshold, parabolic interpolation. Robust for
+   monophonic plucked strings; rejects silence via RMS gate. */
+function detectPitch(buf, sampleRate) {
+  const SIZE = buf.length;
+  // RMS gate
+  let rms = 0;
+  for (let i = 0; i < SIZE; i++) rms += buf[i] * buf[i];
+  rms = Math.sqrt(rms / SIZE);
+  if (rms < 0.004) return null;
+
+  const minFreq = 65, maxFreq = 1200; // 65 > 60Hz mains hum, < drop D 73.4Hz               // below low E .. above high E harmonics
+  const maxLag = Math.min(Math.floor(sampleRate / minFreq), SIZE - 1);
+  const minLag = Math.max(2, Math.floor(sampleRate / maxFreq));
+
+  // Difference function
+  const diff = new Float32Array(maxLag + 1);
+  for (let lag = minLag; lag <= maxLag; lag++) {
+    let sum = 0;
+    const n = SIZE - lag;
+    for (let i = 0; i < n; i++) {
+      const d = buf[i] - buf[i + lag];
+      sum += d * d;
+    }
+    diff[lag] = sum;
+  }
+  // Cumulative mean normalized difference
+  const cmnd = new Float32Array(maxLag + 1);
+  cmnd[minLag] = 1;
+  let running = 0;
+  for (let lag = minLag + 1; lag <= maxLag; lag++) {
+    running += diff[lag];
+    cmnd[lag] = running === 0 ? 1 : diff[lag] * (lag - minLag) / running;
+  }
+  // First lag below threshold, then walk to local minimum
+  const THRESH = 0.12;
+  let lag = -1;
+  for (let l = minLag + 1; l <= maxLag; l++) {
+    if (cmnd[l] < THRESH) {
+      while (l + 1 <= maxLag && cmnd[l + 1] < cmnd[l]) l++;
+      lag = l;
+      break;
+    }
+  }
+  if (lag === -1) {
+    // Fallback: global minimum if reasonably periodic
+    let best = Infinity;
+    for (let l = minLag + 1; l <= maxLag; l++) {
+      if (cmnd[l] < best) { best = cmnd[l]; lag = l; }
+    }
+    if (best > 0.35) return null; // not periodic enough — noise / chord
+  }
+  // Parabolic interpolation for sub-sample accuracy
+  let shift = 0;
+  if (lag > minLag && lag < maxLag) {
+    const a = cmnd[lag - 1], b = cmnd[lag], c = cmnd[lag + 1];
+    const denom = a + c - 2 * b;
+    if (denom !== 0) shift = 0.5 * (a - c) / denom;
+  }
+  const freq = sampleRate / (lag + shift);
+  if (freq < minFreq || freq > maxFreq) return null;
+  return { freq, clarity: 1 - cmnd[lag], rms };
+}
+
+/* ---------- State ---------- */
+const state = {
+  running: false,
+  starting: false,
+  generation: 0,
+  demo: false,
+  tuningIdx: 0,
+  targetIdx: -1,          // -1 = chromatic auto; 0..5 = string target (low→high)
+  done: new Set(),        // string indices confirmed in tune this session
+  smoothedFreq: null,
+  lastHeardAt: 0,
+  inTuneSince: 0,
+};
+
+const el = id => document.getElementById(id);
+const noteEl = el("note"), freqEl = el("freq"), centsEl = el("cents"),
+      needleEl = el("needle"), modeEl = el("mode"), tuningEl = el("tuningName"),
+      stringsEl = el("strings"), statusEl = el("status"), startWrap = el("startWrap");
+
+function renderStrings() {
+  const t = TUNINGS[state.tuningIdx];
+  stringsEl.innerHTML = "";
+  t.strings.forEach((midi, i) => {
+    const d = document.createElement("div");
+    d.className = "string" +
+      (state.targetIdx === i ? " target" : "") +
+      (state.done.has(i) ? " done" : "");
+    d.innerHTML = `<div class="sname">${NOTE_NAMES[midi % 12]}</div><div class="snum">${6 - i}</div>`;
+    stringsEl.appendChild(d);
+  });
+  tuningEl.textContent = t.name;
+  modeEl.textContent = state.targetIdx === -1
+    ? "Chromatic"
+    : "String " + (6 - state.targetIdx);
+}
+
+function showReading(freq) {
+  const t = TUNINGS[state.tuningIdx];
+  let targetMidi, cents, octaveNote = "";
+  if (state.targetIdx >= 0) {
+    targetMidi = t.strings[state.targetIdx];
+    cents = centsBetween(freq, midiToFreq(targetMidi));
+    // Octave guard: fold for the needle, but flag it in the readout
+    octaveNote = "";
+    while (cents > 600) { cents -= 1200; octaveNote = " (octave high)"; }
+    while (cents < -600) { cents += 1200; octaveNote = " (octave low)"; }
+  } else {
+    targetMidi = Math.round(freqToMidi(freq));
+    cents = centsBetween(freq, midiToFreq(targetMidi));
+  }
+  const name = NOTE_NAMES[((targetMidi % 12) + 12) % 12];
+  const octave = Math.floor(targetMidi / 12) - 1;
+  const inTune = Math.abs(cents) <= 5 && !octaveNote;
+
+  noteEl.textContent = name + octave;
+  noteEl.className = inTune ? "inTune" : (cents > 0 ? "sharp" : "flat");
+  freqEl.textContent = freq.toFixed(1) + " Hz";
+  centsEl.textContent = (cents > 0 ? "+" : "") + cents.toFixed(0) + " cents" +
+    (inTune ? "  ✓" : cents > 0 ? "  tune down" : "  tune up") +
+    octaveNote;
+  centsEl.style.color = inTune ? "#4dff88" : "#ffd24d";
+  const clamped = Math.max(-50, Math.min(50, cents));
+  needleEl.style.left = (50 + clamped) + "%";
+  needleEl.className = inTune ? "inTune" : "";
+  needleEl.id = "needle";
+
+  // Mark string done after holding in tune ~0.8s
+  if (inTune && state.targetIdx >= 0) {
+    if (!state.inTuneSince) state.inTuneSince = performance.now();
+    if (performance.now() - state.inTuneSince > 800 && !state.done.has(state.targetIdx)) {
+      state.done.add(state.targetIdx);
+      renderStrings();
+      statusEl.textContent = "String " + (6 - state.targetIdx) + " in tune ✓";
+    }
+  } else {
+    state.inTuneSince = 0;
+  }
+}
+
+function showSilence() {
+  state.inTuneSince = 0;
+  noteEl.textContent = "–";
+  noteEl.className = "";
+  freqEl.textContent = state.running ? "play a string" : "pinch to start";
+  centsEl.innerHTML = "&nbsp;";
+  needleEl.style.left = "50%";
+  needleEl.className = "";
+}
+
+/* ---------- Audio: microphone ---------- */
+let audioCtx = null, analyser = null, micStream = null, rafId = null;
+const FFT_SIZE = 4096; // ~85ms @48k, ~256ms @16k — enough for low E (82Hz)
+
+async function startMic() {
+  if (state.starting || state.running) return;
+  state.starting = true;
+  const gen = ++state.generation;
+  stopDemo();
+  try {
+    // Ask for raw audio; glasses may still apply voice processing —
+    // constraints are a request, honored or not (test on hardware).
+    micStream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+        channelCount: 1
+      }
+    });
+  } catch (e) {
+    state.starting = false;
+    statusEl.textContent = "Microphone unavailable: " + e.name +
+      ". On glasses this needs verified Developer Mode.";
+    return;
+  }
+  if (gen !== state.generation) { // superseded while prompt was open
+    micStream.getTracks().forEach(t => t.stop());
+    micStream = null; state.starting = false;
+    return;
+  }
+  state.starting = false;
+  try {
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
+  } catch (e) {
+    try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); }
+    catch (e2) {
+      micStream.getTracks().forEach(t => t.stop()); micStream = null;
+      statusEl.textContent = "Audio unavailable: " + e2.name;
+      return;
+    }
+  }
+  if (audioCtx.state === "suspended") audioCtx.resume();
+  const src = audioCtx.createMediaStreamSource(micStream);
+  analyser = audioCtx.createAnalyser();
+  analyser.fftSize = FFT_SIZE;
+  src.connect(analyser);
+  state.running = true;
+  startWrap.classList.add("hidden");
+  statusEl.textContent = "";
+  loop();
+}
+
+function stopMic() {
+  state.generation++;
+  state.smoothedFreq = null; state.lastHeardAt = 0;
+  cancelAnimationFrame(rafId);
+  if (micStream) micStream.getTracks().forEach(t => t.stop());
+  micStream = null;
+  if (audioCtx) audioCtx.close();
+  audioCtx = null; analyser = null;
+  state.running = false;
+  startWrap.classList.remove("hidden");
+  showSilence();
+}
+
+const timeBuf = new Float32Array(FFT_SIZE);
+let lastDetectAt = 0;
+function loop() {
+  if (!state.running) return;
+  rafId = requestAnimationFrame(loop);
+  const tNow = performance.now();
+  if (tNow - lastDetectAt < 50) return; // ~20 detections/sec is plenty
+  lastDetectAt = tNow;
+  analyser.getFloatTimeDomainData(timeBuf);
+  const r = detectPitch(timeBuf, audioCtx.sampleRate);
+  const now = performance.now();
+  if (r && r.clarity > 0.7) {
+    // Light smoothing; reset on big jumps (new string)
+    if (state.smoothedFreq &&
+        Math.abs(centsBetween(r.freq, state.smoothedFreq)) < 100) {
+      state.smoothedFreq = state.smoothedFreq * 0.6 + r.freq * 0.4;
+    } else {
+      state.smoothedFreq = r.freq;
+    }
+    state.lastHeardAt = now;
+    showReading(state.smoothedFreq);
+  } else {
+    state.inTuneSince = 0;
+    if (now - state.lastHeardAt > 900) {
+    state.smoothedFreq = null;
+    showSilence();
+    }
+  }
+}
+
+/* ---------- Demo mode: synthesized plucks ---------- */
+let demoTimer = null, demoCtx = null;
+function pluck(freq, detuneCents) {
+  const f = freq * Math.pow(2, detuneCents / 1200);
+  const sr = demoCtx.sampleRate, dur = 2.2;
+  const buf = demoCtx.createBuffer(1, sr * dur, sr);
+  const ch = buf.getChannelData(0);
+  // Karplus-Strong-ish: harmonics with exponential decay
+  for (let i = 0; i < ch.length; i++) {
+    const t = i / sr;
+    let s = 0;
+    for (let h = 1; h <= 6; h++) {
+      s += Math.sin(2 * Math.PI * f * h * t) * Math.exp(-t * (1.2 + h * 0.9)) / h;
+    }
+    ch[i] = s * 0.5;
+  }
+  const src = demoCtx.createBufferSource();
+  src.buffer = buf;
+  src.connect(demoCtx.destination);
+  // Also feed the analyser so detection runs on the same path
+  src.connect(analyser);
+  src.start();
+}
+function startDemo() {
+  stopMic();
+  try { demoCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 }); }
+  catch (e) { demoCtx = new (window.AudioContext || window.webkitAudioContext)(); }
+  if (demoCtx.state === "suspended") demoCtx.resume();
+  audioCtx = demoCtx;
+  analyser = demoCtx.createAnalyser();
+  analyser.fftSize = FFT_SIZE;
+  state.demo = true; state.running = true;
+  startWrap.classList.add("hidden");
+  statusEl.textContent = "Demo tones — press D to stop";
+  let step = 0;
+  const detunes = [-38, -14, -3, 0, 22, 6, 0]; // cents: flat→in tune story
+  const playNext = () => {
+    if (!state.demo) return;
+    const t = TUNINGS[state.tuningIdx];
+    const idx = state.targetIdx >= 0 ? state.targetIdx : step % 6;
+    pluck(midiToFreq(t.strings[idx]), detunes[step % detunes.length]);
+    step++;
+    demoTimer = setTimeout(playNext, 2400);
+  };
+  playNext();
+  loop();
+}
+function stopDemo() {
+  if (!state.demo) return;
+  cancelAnimationFrame(rafId);
+  state.demo = false; state.running = false;
+  clearTimeout(demoTimer);
+  if (demoCtx) demoCtx.close();
+  demoCtx = null; audioCtx = null; analyser = null;
+  startWrap.classList.remove("hidden");
+  statusEl.textContent = "";
+  showSilence();
+}
+
+/* ---------- Input: Neural Band D-pad = Arrow keys + Enter ---------- */
+function cycleString(dir) {
+  // -1 (chromatic) → 0..5 → wrap
+  let next = state.targetIdx + dir;
+  if (next > 5) next = -1;
+  if (next < -1) next = 5;
+  state.targetIdx = next;
+  state.inTuneSince = 0;
+  renderStrings();
+}
+function cycleTuning(dir) {
+  state.tuningIdx = (state.tuningIdx + dir + TUNINGS.length) % TUNINGS.length;
+  state.done.clear();
+  state.inTuneSince = 0;
+  renderStrings();
+}
+document.addEventListener("keydown", e => {
+  switch (e.key) {
+    case "Enter":
+      e.preventDefault();
+      if (state.demo) stopDemo();
+      else if (state.running) stopMic();
+      else startMic();
+      break;
+    case "ArrowRight": e.preventDefault(); cycleString(1); break;
+    case "ArrowLeft":  e.preventDefault(); cycleString(-1); break;
+    case "ArrowUp":    e.preventDefault(); cycleTuning(-1); break;
+    case "ArrowDown":  e.preventDefault(); cycleTuning(1); break;
+    case "d": case "D":
+      state.demo ? stopDemo() : startDemo();
+      break;
+  }
+});
+el("startBtn").addEventListener("click", startMic);
+
+renderStrings();
+showSilence();
+
+/* Exported for headless tests (ignored in browser) */
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = { detectPitch, midiToFreq, freqToMidi, centsBetween, TUNINGS };
+}
+</script>
+</body>
+</html>

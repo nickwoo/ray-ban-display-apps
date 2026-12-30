@@ -12,7 +12,9 @@
     font-family: -apple-system, "Helvetica Neue", Arial, sans-serif;
     color:#f2f5f7; position:relative;
   }
-  #app { width:600px; height:600px; padding:18px 36px; display:flex; flex-direction:column; }
+  #app { width:600px; height:600px; padding:18px 36px; display:flex; flex-direction:column;
+    /* Glasses crop outer ~8-10% of 600x600 canvas: 540px safe area */
+    transform: scale(0.9); transform-origin: center center; }
   #topbar { display:flex; justify-content:space-between; align-items:baseline; line-height:1.1; }
   #mode { font-size:24px; font-weight:600; letter-spacing:2px; color:#9fd8ff; text-transform:uppercase; }
   #tuningName { font-size:24px; color:#c8d2d9; letter-spacing:1px; }

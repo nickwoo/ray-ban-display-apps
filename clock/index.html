@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=600, height=600, initial-scale=1">
+<title>Exposure Clock — Ray-Ban Display</title>
+<style>
+  /* Additive waveguide display: black = transparent. Dark base, bright ink.
+     Matches the tuner / light-meter apps. 600x600 stage. */
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { background: #000; height: 100%; overflow: hidden;
+    font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  #stage { position: absolute; left: 50%; top: 50%; width: 600px; height: 600px;
+    transform-origin: center center; background: #050607; color: #f2f7ff; overflow: hidden; }
+  #face { position: absolute; inset: 0; }
+  #readout { position: absolute; left: 0; right: 0; bottom: 18px; text-align: center;
+    text-shadow: 0 2px 10px rgba(0,0,0,.9); }
+  #pair { font-size: 44px; font-weight: 800; color: #8dff9a; letter-spacing: .01em; }
+  #sub { font-size: 17px; color: #c9d6e8; margin-top: 2px; }
+  #sub b { color: #ffd75e; }
+  #help { position: absolute; top: 14px; left: 0; right: 0; text-align: center;
+    font-size: 15px; color: #7ee2ff; letter-spacing: .12em; font-weight: 700;
+    text-shadow: 0 2px 8px rgba(0,0,0,.9); }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="face" width="600" height="600"></canvas>
+  <div id="help">EXPOSURE CLOCK · ←/→ LIGHT · ↑/↓ ISO</div>
+  <div id="readout">
+    <div id="pair">f/16 · 1/500</div>
+    <div id="sub"><b>Sunny</b> · EV 15 · ISO 400 film</div>
+  </div>
+</div>
+<script>
+"use strict";
+// Sunny-16 slide rule as a clock face: the Horage idea, minus $6,302.
+// Neural Band gestures arrive as arrow keys + Enter, same as the other apps.
+const CONDITIONS = [
+  { name: "Snow / sand sun", ev: 16 },
+  { name: "Sunny",           ev: 15 },
+  { name: "Slight overcast", ev: 14 },
+  { name: "Overcast",        ev: 13 },
+  { name: "Heavy overcast",  ev: 12 },
+  { name: "Open shade",      ev: 12 },
+  { name: "Sunset",          ev: 11 },
+  { name: "Dusk",            ev: 9  },
+  { name: "Bright interior", ev: 8  },
+];
+const ISOS = [25, 50, 100, 160, 200, 400, 800, 1600, 3200];
+const APERTURES = [1.4, 2, 2.8, 4, 5.6, 8, 11, 16, 22];
+let condIdx = 1;          // Sunny
+let isoIdx = 5;           // ISO 400 — Portra 400 / Ektar territory
+let apIdx = 7;            // f/16, the Sunny-16 anchor
+
+// Shutter seconds for aperture N at EV100, film speed S:
+//   EV(S) = EV100 + log2(S/100);  t = N^2 / 2^EV(S)
+function shutterSeconds(n, ev100, iso) {
+  return (n * n) / Math.pow(2, ev100 + Math.log2(iso / 100));
+}
+function fmtShutter(t) {
+  if (t >= 1) return (Math.round(t * 10) / 10) + "s";
+  const denom = 1 / t;
+  const stops = [1,2,4,8,15,30,60,125,250,500,1000,2000,4000,8000];
+  let best = stops[0];
+  for (const s of stops) if (Math.abs(Math.log2(s / denom)) < Math.abs(Math.log2(best / denom))) best = s;
+  return "1/" + best;
+}
+
+const cv = document.getElementById("face");
+const ctx = cv.getContext("2d");
+const CX = 300, CY = 272, R = 196;
+
+function draw(now) {
+  ctx.clearRect(0, 0, 600, 600);
+  const cond = CONDITIONS[condIdx], iso = ISOS[isoIdx];
+
+  // Outer bezel ring: apertures, selected one lit — the slide-rule scale.
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  APERTURES.forEach((n, i) => {
+    const a = -Math.PI / 2 + (i / APERTURES.length) * Math.PI * 2;
+    const x = CX + Math.cos(a) * (R + 34), y = CY + Math.sin(a) * (R + 34);
+    const sel = i === apIdx;
+    ctx.beginPath(); ctx.arc(x, y, sel ? 27 : 21, 0, Math.PI * 2);
+    ctx.fillStyle = sel ? "rgba(255,215,94,.20)" : "rgba(8,14,22,.72)"; ctx.fill();
+    ctx.lineWidth = sel ? 3 : 1.5; ctx.strokeStyle = sel ? "#ffd75e" : "#2b4a66"; ctx.stroke();
+    ctx.fillStyle = sel ? "#ffd75e" : "#c9d6e8";
+    ctx.font = (sel ? "800 19px" : "700 16px") + " -apple-system, sans-serif";
+    ctx.fillText("f/" + n, x, y);
+  });
+
+  // Dial
+  ctx.beginPath(); ctx.arc(CX, CY, R, 0, Math.PI * 2);
+  ctx.fillStyle = "rgba(8,14,22,.55)"; ctx.fill();
+  ctx.lineWidth = 2.5; ctx.strokeStyle = "#3a5a78"; ctx.stroke();
+  for (let m = 0; m < 60; m++) {
+    const a = (m / 60) * Math.PI * 2, big = m % 5 === 0;
+    ctx.beginPath();
+    ctx.moveTo(CX + Math.cos(a) * (R - (big ? 20 : 10)), CY + Math.sin(a) * (R - (big ? 20 : 10)));
+    ctx.lineTo(CX + Math.cos(a) * (R - 4), CY + Math.sin(a) * (R - 4));
+    ctx.lineWidth = big ? 4 : 2; ctx.strokeStyle = big ? "#f2f7ff" : "#5a7492"; ctx.stroke();
+  }
+  ctx.fillStyle = "#f2f7ff"; ctx.font = "800 34px -apple-system, sans-serif";
+  ctx.fillText("12", CX, CY - R + 46);
+  ctx.fillText("6", CX, CY + R - 46);
+  ctx.fillText("3", CX + R - 40, CY);
+  ctx.fillText("9", CX - R + 40, CY);
+  ctx.fillStyle = "#7ee2ff"; ctx.font = "700 16px -apple-system, sans-serif";
+  ctx.fillText("YOU DON'T TAKE A PHOTOGRAPH", CX, CY - 58);
+  ctx.fillText("YOU MAKE IT", CX, CY - 36);
+
+  // Hands
+  const h = now.getHours() % 12, mi = now.getMinutes(), s = now.getSeconds() + now.getMilliseconds() / 1000;
+  const hand = (frac, len, w, color) => {
+    const a = frac * Math.PI * 2 - Math.PI / 2;
+    ctx.beginPath(); ctx.moveTo(CX, CY);
+    ctx.lineTo(CX + Math.cos(a) * len, CY + Math.sin(a) * len);
+    ctx.lineWidth = w; ctx.lineCap = "round"; ctx.strokeStyle = color; ctx.stroke();
+  };
+  hand((h + mi / 60) / 12, R * 0.52, 11, "#ffffff");
+  hand((mi + s / 60) / 60, R * 0.78, 7, "#ffffff");
+  hand(s / 60, R * 0.86, 3, "#ffd75e");
+  ctx.beginPath(); ctx.arc(CX, CY, 9, 0, Math.PI * 2);
+  ctx.fillStyle = "#ffd75e"; ctx.fill();
+
+  // Readout
+  const n = APERTURES[apIdx];
+  document.getElementById("pair").textContent =
+    "f/" + n + " · " + fmtShutter(shutterSeconds(n, cond.ev, iso));
+  document.getElementById("sub").innerHTML =
+    "<b>" + cond.name + "</b> · EV " + cond.ev + " · ISO " + iso + " film";
+  requestAnimationFrame(() => draw(new Date()));
+}
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "ArrowRight") condIdx = Math.min(CONDITIONS.length - 1, condIdx + 1);
+  else if (e.key === "ArrowLeft") condIdx = Math.max(0, condIdx - 1);
+  else if (e.key === "ArrowUp") isoIdx = Math.min(ISOS.length - 1, isoIdx + 1);
+  else if (e.key === "ArrowDown") isoIdx = Math.max(0, isoIdx - 1);
+  else if (e.key === "Enter") apIdx = (apIdx + 1) % APERTURES.length; // pinch: walk the ring
+  else return;
+  e.preventDefault();
+});
+draw(new Date());
+</script>
+</body>
+</html>

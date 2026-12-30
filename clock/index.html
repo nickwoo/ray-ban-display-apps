@@ -142,6 +142,13 @@ document.addEventListener("keydown", (e) => {
   e.preventDefault();
 });
 draw(new Date());
+function fitStage() {
+  // Glasses crop the outer ~8-10% of the 600x600 canvas: fit a 540px safe area.
+  var s = Math.min(window.innerWidth / 600, window.innerHeight / 600) * 0.9;
+  document.getElementById("stage").style.transform =
+    "translate(-50%,-50%) scale(" + s + ")";
+}
+window.addEventListener("resize", fitStage); fitStage();
 </script>
 </body>
 </html>

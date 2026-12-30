@@ -264,7 +264,9 @@ const state = {
 const DEMO_EXIF = { exposureTime: 1/250, fNumber: 2.2, iso: 100 };
 
 function fitStage() {
-  const s = Math.min(window.innerWidth / 600, window.innerHeight / 600);
+  // Glasses crop the outer ~8-10% of the 600x600 canvas, so fit to a
+  // 540px safe area instead of the full canvas.
+  const s = Math.min(window.innerWidth / 600, window.innerHeight / 600) * 0.9;
   $("stage").style.transform = "translate(-50%,-50%) scale(" + s + ")";
 }
 window.addEventListener("resize", fitStage); fitStage();
